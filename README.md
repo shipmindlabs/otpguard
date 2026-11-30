@@ -358,6 +358,32 @@ sender.last.body                                      # '482913 is your verifica
 sender = require_real_sender(build_sender(settings))   # raises on a stub
 ```
 
+A flow carries one sender, so reaching both phone numbers and email addresses
+takes something that can choose between channels. `ChannelRouter` is that
+choice, and it is a sender itself, so the flow never learns there is more than
+one:
+
+```python
+from otpguard import ChannelRouter
+
+sender = ChannelRouter(
+    [
+        (lambda dest: dest.startswith("+"), SmsSender(sms_client)),
+        (lambda dest: "@" in dest, EmailSender(smtp)),
+    ]
+)
+
+sender.sender_for("+15551234567")   # the channel that destination goes to
+```
+
+The first route that claims the destination sends it. One that nothing claims
+raises `UnroutableDestination`, a `DeliveryError`, so the flow releases the
+resend gate and the endpoint answers exactly as it does for a delivered code —
+an address nobody can reach is not a reply that confirms the address. Pass
+`default=` to send everything else somewhere instead. The router reports itself
+as a stub while any of its channels is one, so `require_real_sender` still
+catches a half-wired deployment.
+
 The body comes from a template, `'{code} is your verification code.'` unless you
 pass another one, and `Message` keeps the code out of its own repr, so a log line
 or a traceback carrying a live message does not hand it out.
@@ -477,7 +503,8 @@ it against ranges that pay the attacker a share of the fee.
   country code or number prefix catches a flood spread over fresh identifiers,
   which a per-identifier cooldown never sees.
 - **Prefer the cheaper channel when you can.** `Sender` is one method, so email
-  or push can serve the same flow at a fraction of the cost.
+  or push can serve the same flow at a fraction of the cost, and a
+  `ChannelRouter` picks between them per destination.
 - **Watch the stub.** `StubSender` logs every message at WARNING and
   `require_real_sender` refuses one at startup — a channel that silently delivers
   nothing looks exactly like a channel that works.
@@ -536,9 +563,11 @@ What the table is doing:
   walks the same `401`s and reaches the same `429`.
 - **`DeliveryError` is the row that tempts you.** A gateway refusing an address
   is information about the address, so the client gets the success response
-  unchanged. The price is that an outage then looks like success from outside,
-  which is why it is the one expected exception logged at ERROR: alert on the
-  rate, do not forward the distinction.
+  unchanged. The same goes for `UnroutableDestination`, which is one of these:
+  a destination no channel claims is a fact about the address too. The price is
+  that an outage then looks like success from outside, which is why it is the
+  one expected exception logged at ERROR: alert on the rate, do not forward the
+  distinction.
 - **Malformed stored state is a fault, not a wrong code.** A `ValueError` out of
   `AttemptRecord.decode`, `HashedCode.decode` or `Storage.incr` means the state
   is not what this library wrote. Answer `500` and grant nothing — and do not
@@ -625,6 +654,10 @@ timezone-aware datetimes.
 | --- | --- | --- |
 | `Message.template` | `DEFAULT_TEMPLATE` | Body text; must contain `{code}` |
 | `StubSender(logger=)` | `otpguard.channels` logger | Where the stub's WARNING per message goes |
+| `ChannelRouter(routes)` | `()` | `(predicate, sender)` pairs; the first claim sends |
+| `ChannelRouter(default=)` | `None` | Where a destination no route claims goes |
+| `ChannelRouter.sender_for(dest)` | — | The channel a destination would go to |
+| `ChannelRouter.is_stub` | — | True while any channel behind the router is a stub |
 | `require_real_sender(sender)` | — | Raises `StubSenderInProduction` for anything with `is_stub` |
 
 ### Test mode

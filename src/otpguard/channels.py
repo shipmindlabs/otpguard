@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol, TypeVar, runtime_checkable
 
 __all__ = [
     "DEFAULT_TEMPLATE",
+    "ChannelRouter",
     "DeliveryError",
     "Message",
     "Sender",
     "StubSender",
     "StubSenderInProduction",
+    "UnroutableDestination",
     "require_real_sender",
 ]
 
@@ -23,6 +26,18 @@ LOGGER = logging.getLogger(__name__)
 
 class DeliveryError(Exception):
     """Raised by a sender when a channel refuses or fails to take a message."""
+
+
+class UnroutableDestination(DeliveryError):
+    """Raised when no channel claims a destination.
+
+    A delivery error rather than a value error: an address the application
+    cannot reach is not news the client should get back.
+    """
+
+    def __init__(self, destination: str) -> None:
+        super().__init__(f"no channel claims {destination!r}")
+        self.destination = destination
 
 
 class StubSenderInProduction(RuntimeError):
@@ -105,6 +120,47 @@ class StubSender:
 
     def clear(self) -> None:
         self._sent.clear()
+
+
+class ChannelRouter:
+    """One sender per kind of destination, chosen by the first matching route.
+
+    A flow carries a single sender, so reaching both phone numbers and email
+    addresses takes something that can choose between channels. A route is a
+    predicate over the destination and the sender that claims it; the router is
+    itself a sender, so the flow never learns there is more than one.
+    """
+
+    def __init__(
+        self,
+        routes: Sequence[tuple[Callable[[str], bool], Sender]] = (),
+        *,
+        default: Sender | None = None,
+    ) -> None:
+        self._routes = tuple(routes)
+        self._default = default
+        if not self._routes and default is None:
+            raise ValueError("a router needs at least one route or a default sender")
+
+    def sender_for(self, destination: str) -> Sender:
+        """The channel a destination goes to, raising if nothing claims it."""
+        for claims, sender in self._routes:
+            if claims(destination):
+                return sender
+        if self._default is None:
+            raise UnroutableDestination(destination)
+        return self._default
+
+    def send(self, message: Message) -> None:
+        self.sender_for(message.destination).send(message)
+
+    @property
+    def is_stub(self) -> bool:
+        """Whether any channel behind the router delivers nothing."""
+        senders = [sender for _, sender in self._routes]
+        if self._default is not None:
+            senders.append(self._default)
+        return any(getattr(sender, "is_stub", False) for sender in senders)
 
 
 SenderT = TypeVar("SenderT", bound=Sender)

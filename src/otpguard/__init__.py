@@ -2,11 +2,13 @@
 
 from otpguard.channels import (
     DEFAULT_TEMPLATE,
+    ChannelRouter,
     DeliveryError,
     Message,
     Sender,
     StubSender,
     StubSenderInProduction,
+    UnroutableDestination,
     require_real_sender,
 )
 from otpguard.codes import (
@@ -68,6 +70,7 @@ __all__ = [
     "TEST_MODE_TTL_VAR",
     "UPPERCASE_UNAMBIGUOUS",
     "AttemptRecord",
+    "ChannelRouter",
     "CodePolicy",
     "DeliveryError",
     "HashedCode",
@@ -88,6 +91,7 @@ __all__ = [
     "StubSenderInProduction",
     "TestMode",
     "TestModeInProduction",
+    "UnroutableDestination",
     "__version__",
     "generate_code",
     "hash_code",

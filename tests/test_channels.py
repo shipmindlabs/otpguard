@@ -4,16 +4,19 @@ import pytest
 
 from otpguard import (
     DEFAULT_TEMPLATE,
+    ChannelRouter,
     DeliveryError,
     Message,
     Sender,
     StubSender,
     StubSenderInProduction,
+    UnroutableDestination,
     require_real_sender,
 )
 
 CODE = "482913"
 PHONE = "+15551234567"
+EMAIL = "alice@example.com"
 
 
 class Recorder:
@@ -32,6 +35,7 @@ class Recorder:
 def test_senders_satisfy_the_protocol():
     assert isinstance(StubSender(), Sender)
     assert isinstance(Recorder(), Sender)
+    assert isinstance(ChannelRouter(default=Recorder()), Sender)
 
 
 def test_the_body_is_rendered_from_the_template():
@@ -41,7 +45,7 @@ def test_the_body_is_rendered_from_the_template():
 
 
 def test_a_template_can_be_supplied():
-    message = Message("alice@example.com", CODE, template="Your code: {code}")
+    message = Message(EMAIL, CODE, template="Your code: {code}")
     assert message.body == "Your code: 482913"
 
 
@@ -116,3 +120,71 @@ def test_a_real_sender_passes_the_guard():
 def test_a_failing_channel_raises_delivery_error():
     with pytest.raises(DeliveryError):
         Recorder(fail=True).send(Message(PHONE, CODE))
+
+
+def test_the_router_picks_a_channel_by_destination():
+    sms, email = Recorder(), Recorder()
+    router = ChannelRouter(
+        [
+            (lambda dest: dest.startswith("+"), sms),
+            (lambda dest: "@" in dest, email),
+        ]
+    )
+    router.send(Message(PHONE, CODE))
+    router.send(Message(EMAIL, CODE))
+    assert len(sms.delivered) == 1
+    assert len(email.delivered) == 1
+    assert router.sender_for(PHONE) is sms
+    assert router.sender_for(EMAIL) is email
+
+
+def test_the_first_route_that_claims_a_destination_sends():
+    first, second = Recorder(), Recorder()
+    router = ChannelRouter(
+        [(lambda dest: True, first), (lambda dest: True, second)]
+    )
+    router.send(Message(PHONE, CODE))
+    assert len(first.delivered) == 1
+    assert second.delivered == []
+
+
+def test_the_default_takes_what_no_route_claims():
+    sms, fallback = Recorder(), Recorder()
+    router = ChannelRouter(
+        [(lambda dest: dest.startswith("+"), sms)], default=fallback
+    )
+    router.send(Message(EMAIL, CODE))
+    assert len(fallback.delivered) == 1
+    assert sms.delivered == []
+
+
+def test_an_unclaimed_destination_is_a_delivery_error():
+    router = ChannelRouter([(lambda dest: dest.startswith("+"), Recorder())])
+    with pytest.raises(UnroutableDestination) as excinfo:
+        router.send(Message(EMAIL, CODE))
+    assert isinstance(excinfo.value, DeliveryError)
+    assert excinfo.value.destination == EMAIL
+
+
+def test_a_failing_channel_reaches_the_caller_through_the_router():
+    router = ChannelRouter(default=Recorder(fail=True))
+    with pytest.raises(DeliveryError):
+        router.send(Message(PHONE, CODE))
+
+
+def test_a_router_needs_somewhere_to_send():
+    with pytest.raises(ValueError):
+        ChannelRouter()
+
+
+def test_a_router_is_a_stub_while_any_of_its_channels_is():
+    stubbed = ChannelRouter([(lambda dest: True, StubSender())], default=Recorder())
+    assert stubbed.is_stub
+    with pytest.raises(StubSenderInProduction):
+        require_real_sender(stubbed)
+
+
+def test_a_router_of_real_channels_passes_the_guard():
+    router = ChannelRouter([(lambda dest: True, Recorder())], default=Recorder())
+    assert not router.is_stub
+    assert require_real_sender(router) is router
