@@ -136,6 +136,46 @@ def test_an_unusable_destination_delivers_nothing(flow, clock, sender):
     assert sender.sent == ()
 
 
+@pytest.mark.parametrize("destination", ["", "   "])
+def test_a_blank_destination_does_not_start_the_cooldown(
+    flow, clock, store, sender, destination
+):
+    with pytest.raises(ValueError):
+        flow.request(IDENTIFIER, destination, now=clock.utcnow())
+    assert store.get(f"gate:{IDENTIFIER}") is None
+    assert store.get(f"sent:{IDENTIFIER}") is None
+
+    issued = flow.request(IDENTIFIER, DESTINATION, now=clock.utcnow())
+    assert len(sender.sent) == 1
+    assert flow.verify(IDENTIFIER, issued.code, now=clock.utcnow())
+
+
+def test_a_blank_destination_leaves_the_pending_code_working(flow, clock):
+    issued = flow.request(IDENTIFIER, DESTINATION, now=clock.utcnow())
+
+    # Past the cooldown, so the gate is not what protects the pending code.
+    clock.advance(COOLDOWN)
+    with pytest.raises(ValueError):
+        flow.request(IDENTIFIER, "   ", now=clock.utcnow())
+    assert flow.verify(IDENTIFIER, issued.code, now=clock.utcnow())
+
+
+@pytest.mark.parametrize("identifier", ["", "   "])
+def test_a_blank_identifier_leaves_the_store_empty(
+    flow, clock, store, sender, identifier
+):
+    with pytest.raises(ValueError):
+        flow.request(identifier, DESTINATION, now=clock.utcnow())
+    for kind in ("code", "sent", "gate", "used", "fails"):
+        assert store.get(f"{kind}:{identifier}") is None
+    assert sender.sent == ()
+
+
+def test_a_template_without_the_placeholder_is_refused_at_construction(store, sender):
+    with pytest.raises(ValueError, match="template must contain"):
+        OtpFlow(store, sender, code_ttl=CODE_TTL, template="no placeholder")
+
+
 def test_a_refused_delivery_leaves_the_next_request_free(store, clock):
     sender = FlakySender()
     flow = OtpFlow(

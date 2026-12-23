@@ -62,6 +62,8 @@ class OtpFlow:
     ) -> None:
         if code_ttl <= ZERO:
             raise ValueError("code_ttl must be positive")
+        if "{code}" not in template:
+            raise ValueError("template must contain {code}")
         self.store = store
         self.sender = sender
         self.code_ttl = code_ttl
@@ -81,11 +83,18 @@ class OtpFlow:
     ) -> RequestedCode:
         """Draw a code, store its digest and hand it to the channel.
 
-        Raises :class:`ResendTooSoon` while the cooldown is running, and lets a
-        :class:`DeliveryError` from the channel through once the resend claim
-        has been released.
+        Raises :class:`ValueError` for a blank identifier or destination before
+        the store is touched, :class:`ResendTooSoon` while the cooldown is
+        running, and lets a :class:`DeliveryError` from the channel through once
+        the resend claim has been released.
         """
         moment = _utcnow() if now is None else _require_aware(now, "now")
+        # Refused ahead of the gate: a request that cannot be sent must not start
+        # the cooldown or replace the code the user already holds.
+        if not identifier.strip():
+            raise ValueError("identifier must not be empty")
+        if not destination.strip():
+            raise ValueError("destination must not be empty")
         interval = self.cooldown.interval
         gate = self._key("gate", identifier)
         # The gate is a counter rather than a timestamp: whoever creates it owns
